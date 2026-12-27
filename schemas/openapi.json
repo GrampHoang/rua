@@ -14320,6 +14320,12 @@
                   "format": "binary",
                   "type": "string"
                 }
+              },
+              "application/mcap": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
               }
             },
             "description": "OK"
@@ -14343,7 +14349,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Download a trace by its listed ID as gzip-compressed bytes.",
+        "summary": "Download a trace by its listed ID as MCAP or legacy gzip-compressed JSONL.",
         "x-rua-scope": "robot",
         "x-sdk": true
       }
@@ -14433,6 +14439,12 @@
                   "format": "binary",
                   "type": "string"
                 }
+              },
+              "application/mcap": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
               }
             },
             "description": "OK"
@@ -14461,7 +14473,7 @@
             "management": []
           }
         ],
-        "summary": "Download a retained motor trace as gzip-compressed bytes.",
+        "summary": "Download a retained motor trace as MCAP or legacy gzip-compressed JSONL.",
         "x-rua-scope": "operator",
         "x-sdk": false
       }

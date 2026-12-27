@@ -1243,7 +1243,17 @@ async fn traces_pull_same_named_files_by_id_and_without_a_selection() -> TestRes
         let expected: BTreeSet<_> = listed
             .iter()
             .filter(|trace| selection.is_empty() || selection.contains(&trace.id.as_str()))
-            .map(|trace| destination.join(format!("{}.jsonl.gz", trace.id)))
+            .map(|trace| {
+                let suffix = if std::path::Path::new(&trace.name)
+                    .extension()
+                    .is_some_and(|extension| extension == "mcap")
+                {
+                    "mcap"
+                } else {
+                    "jsonl.gz"
+                };
+                destination.join(format!("{}.{suffix}", trace.id))
+            })
             .collect();
         assert_eq!(reported.len(), expected.len());
         assert_eq!(reported.into_iter().collect::<BTreeSet<_>>(), expected);

@@ -132,7 +132,10 @@ pub(super) fn runner_for<'a, P: Plant>(
     trajectory_tracking: TrajectoryTracking,
 ) -> Result<Runner<'a, P>, Box<Report>> {
     let mut report = Report::empty();
-    let trace = match trace_directory.map(TraceWriter::open).transpose() {
+    let trace = match trace_directory
+        .map(|directory| TraceWriter::open(directory, name, config))
+        .transpose()
+    {
         Ok(trace) => trace,
         Err(reason) => {
             report.trip = Some(format!("{reason:#}"));

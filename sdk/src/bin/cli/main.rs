@@ -646,8 +646,18 @@ async fn traces(server: &RuaClient, command: TracesCommand) -> Result<Value, Fai
             std::fs::create_dir_all(&output).map_err(|error| Failure::Io(error.to_string()))?;
             let mut written = Vec::new();
             for trace_id in trace_ids {
-                let destination = output.join(format!("{trace_id}.jsonl.gz"));
-                save_trace(server.get_trace_file(&trace_id).await?, &destination).await?;
+                let response = server.get_trace_file(&trace_id).await?;
+                let extension = if response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .is_some_and(|value| value == "application/mcap")
+                {
+                    "mcap"
+                } else {
+                    "jsonl.gz"
+                };
+                let destination = output.join(format!("{trace_id}.{extension}"));
+                save_trace(response, &destination).await?;
                 written.push(destination);
             }
             json_value(&written)

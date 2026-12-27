@@ -534,23 +534,23 @@ operating hardware.
 
 ## The cycle trace
 
-The [trace writer](../controller/src/trace.rs) defines the JSONL fields, queue
+The [trace writer](../controller/src/trace.rs) writes one JSON message per cycle on `/<control_group>/motor_cycles` in MCAP. It defines the fields, queue
 capacity and drop accounting. The writer publishes a trace segment after 6,000 records or when it closes
 successfully. The local trace API also exposes the current segment. If the
 controller exits before closing the trace, the
 hidden partial file remains in its trace directory for recovery. From the
-checkout root, use the CLI to list traces and download gzip-compressed files:
+checkout root, use the CLI to list traces and download traces:
 
 ```sh
 rua debug traces list
 rua debug traces pull --output ./traces
 ```
 
-Pass listed IDs to `pull` to select files. Downloads use `<trace-id>.jsonl.gz`.
+Pass listed IDs to `pull` to select files. Downloads use `<trace-id>.mcap`. Older traces keep their `.jsonl.gz` downloads.
 The same ID works with `GET /v1/robots/{robot_id}/traces/{id}` and survives restarts at the same
 path.
 
-Local controllers normally write `controller-*-trace.jsonl` under
+Local controllers normally write `controller-*-trace.mcap` under
 `traces/controller/<control_group>/`. Use `--trace-directory` to change the root.
 [Isolated API groups](#serving-independent-controllers-from-one-process)
 keep separate trace directories.
@@ -598,15 +598,34 @@ positions. Counters reset when the motor loop restarts.
 
 These estimates are for monitoring only. Small movements can go uncounted.
 
+### Read recorded cycles
+
+The channel metadata records the control group, joint names, effort unit when known,
+and trace start. The MCAP log time is `capturedUnixNano`. Preserve monotonic
+read and write times for delay measurements. A gap in cycle numbers means
+samples are missing. Feedback precedes this cycle's command. Compare it to
+the previous command only when cycle numbers are consecutive.
+
+```python
+import json
+from mcap.reader import make_reader
+
+with open("trace.mcap", "rb") as source:
+    for _, channel, message in make_reader(source).iter_messages(log_time_order=False):
+        cycle = json.loads(message.data)
+        print(channel.topic, cycle["cycle"], cycle["timings"]["actualCycleSeconds"])
+```
+
+Install the `mcap` Python package to run the example on a finished trace.
+A live file can lack its final index. Recover a copy with `mcap recover`
+before using indexed readers. Legacy downloads contain gzip-compressed JSON lines.
+
 ### Measure cycle timing
 
-From the checkout root, supply the deadline from the profile used for the
-run. The bundled [SO-101 profile](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-common.toml)
-uses 200 ms. Timing accepts plain JSONL or gzip.
-
-```sh
-uv run --with numpy python scripts/estimate_following_lag.py --timing --deadline-ms 200 path/to/trace.jsonl.gz
-```
+Use the deadline from the profile deployed for the run. Read
+`timings.actualCycleSeconds` for each cycle. For example, the bundled
+[SO-101 profile](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-common.toml)
+uses 200 ms.
 
 - Compare `seconds` on consecutive cycles. `cycleSeconds` caps the integration
   step. Deadline comparisons use only recorded actual intervals. Missing rows
@@ -620,17 +639,8 @@ uv run --with numpy python scripts/estimate_following_lag.py --timing --deadline
 
 ### Estimate following lag
 
-Use a completed **plain JSONL** trace. For a download, decompress a copy first.
-
-```sh
-gzip -dk path/to/trace.jsonl.gz
-uv run --with numpy python scripts/estimate_following_lag.py path/to/trace.jsonl
-```
-
-Each row pairs feedback with the command computed from it. To measure delay,
-compare `writeTime` with the first later reading that moves. The
-[analyzer](../scripts/estimate_following_lag.py) compares each position to the
-previous command during steady-speed motion. It estimates `following_lag_seconds`
-from error versus velocity and reports delay and peak speed. With samples in
-both directions, the intercept estimates static offset. Rising lag at higher
-speeds can indicate saturation. Cruise samples before a trip remain usable.
+Each cycle pairs feedback with the command computed from it. To measure delay,
+compare `writeTime` with the first later reading that moves. During steady-speed
+motion, compare each position with the previous command. Fit error versus
+command velocity to estimate following lag. With samples in both directions,
+the intercept estimates static offset. Exclude gaps and clock resets.

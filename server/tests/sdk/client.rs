@@ -1999,8 +1999,8 @@ async fn both_arm_traces_are_listed_and_downloadable() -> TestResult {
     assert_eq!(traces.len(), 2);
     assert_ne!(traces[0].name, traces[1].name);
     for trace in traces {
-        let compressed = within(client.download_trace(&trace.id)).await??;
-        assert!(compressed.starts_with(&[0x1f, 0x8b]));
+        let recording = within(client.download_trace(&trace.id)).await??;
+        assert!(recording.starts_with(b"\x89MCAP0\r\n"));
     }
     Ok(())
 }

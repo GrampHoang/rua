@@ -69,7 +69,7 @@ def test_simulated_controller_exits_and_stops_tracing_when_server_is_killed(
     traces = tmp_path / "traces"
 
     def trace_sizes() -> dict[Path, int]:
-        return {path: path.stat().st_size for path in traces.rglob("*trace.jsonl*")}
+        return {path: path.stat().st_size for path in traces.rglob("*trace.mcap*")}
 
     def simulate_turntable(plant: PlantConnection) -> None:
         state = SimState(positions=[0.0], velocities=[0.0], efforts=[0.0])

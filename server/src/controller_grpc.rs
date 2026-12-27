@@ -314,13 +314,19 @@ pub async fn upload_controller_trace(
     let (sender, frames) = mpsc::channel(2);
     let mut request = authenticated_request(ReceiverStream::new(frames), credential)?;
     request.set_timeout(Duration::from_secs(50));
+    let format = recordings::TraceFormat::inspect(path).await?;
     let send_frames = async move {
+        let header = wire::TraceUploadHeader {
+            control_group: control_group.to_owned(),
+            size_bytes,
+        };
+        let metadata = match format {
+            recordings::TraceFormat::LegacyJsonLines => Message::Header(header),
+            recordings::TraceFormat::Mcap => Message::McapHeader(header),
+        };
         sender
             .send(wire::TraceUploadFrame {
-                message: Some(Message::Header(wire::TraceUploadHeader {
-                    control_group: control_group.to_owned(),
-                    size_bytes,
-                })),
+                message: Some(metadata),
             })
             .await?;
         let mut digest = Sha256::new();
@@ -394,8 +400,7 @@ async fn completed_traces(directory: &std::path::Path) -> std::io::Result<Vec<Co
         let name = entry.file_name();
         let Some(timestamp) = name
             .to_str()
-            .and_then(|name| name.strip_prefix("controller-"))
-            .and_then(|name| name.strip_suffix("-trace.jsonl"))
+            .and_then(recordings::TraceFormat::timestamp)
             .and_then(|timestamp| timestamp.parse::<u128>().ok())
         else {
             continue;
@@ -675,9 +680,26 @@ mod tests {
         let credential = uuid::Uuid::new_v4().to_string();
         let directory = tempfile::tempdir()?;
         let controller = tempfile::tempdir()?;
-        let path = controller.path().join("trace.jsonl");
-        let bytes = b"{\"cycle\":1}\n";
-        std::fs::write(&path, bytes)?;
+        let path = controller.path().join("controller-123-trace.mcap");
+        let mut writer = mcap::Writer::new(std::io::Cursor::new(Vec::new()))?;
+        let channel_id = writer.add_channel(
+            0,
+            "/arm/motor_cycles",
+            "json",
+            &std::collections::BTreeMap::new(),
+        )?;
+        writer.write_to_known_channel(
+            &mcap::records::MessageHeader {
+                channel_id,
+                sequence: 0,
+                log_time: 100,
+                publish_time: 100,
+            },
+            br#"{"cycle":1,"capturedUnixNano":"100"}"#,
+        )?;
+        writer.finish()?;
+        let bytes = writer.into_inner().into_inner();
+        std::fs::write(&path, &bytes[..bytes.len() - 1])?;
         let store = Arc::new(object_store::memory::InMemory::new());
         let archive = recordings::RecordingArchive::new(store.clone(), "staging/left")?.traces();
         let other = recordings::RecordingArchive::new(store, "staging/right")?.traces();
@@ -699,6 +721,13 @@ mod tests {
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
         assert!(archive.files().await?.is_empty());
+        assert!(
+            upload_controller_trace(endpoint.clone(), &credential, "arm", &path)
+                .await
+                .is_err()
+        );
+        assert!(archive.files().await?.is_empty());
+        std::fs::write(&path, &bytes)?;
         upload_controller_trace(endpoint, &credential, "arm", &path).await?;
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
         let files = archive.files().await?;
@@ -734,9 +763,9 @@ mod tests {
             .error_for_status()?;
         assert_eq!(
             download.headers()[reqwest::header::CONTENT_TYPE],
-            "application/gzip"
+            "application/mcap"
         );
-        assert!(download.bytes().await?.starts_with(&[0x1f, 0x8b]));
+        assert_eq!(download.bytes().await?, bytes);
         http.abort();
         server.abort();
         Ok(())

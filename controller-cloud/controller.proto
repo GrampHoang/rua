@@ -104,6 +104,8 @@ message TraceUploadFrame {
   oneof message {
     TraceUploadHeader header = 1;
     bytes chunk = 2;
+    // A legacy receiver rejects the unknown first frame and the controller retains its spool.
+    TraceUploadHeader mcap_header = 3;
   }
 }
 

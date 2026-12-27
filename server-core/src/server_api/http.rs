@@ -694,9 +694,7 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
 fn visible_trace_name(name: &str) -> Option<&str> {
     if let Some(hidden) = name.strip_prefix('.') {
         let pending = hidden.strip_suffix(".partial")?;
-        let timestamp = pending
-            .strip_prefix("controller-")?
-            .strip_suffix("-trace.jsonl")?;
+        let timestamp = recordings::TraceFormat::timestamp(pending)?;
         (!timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit()))
             .then_some(pending)
     } else {
@@ -755,6 +753,13 @@ async fn download_trace(
         opened => opened,
     };
     match opened {
+        Ok(file)
+            if Path::new(&name)
+                .extension()
+                .is_some_and(|extension| extension == "mcap") =>
+        {
+            mcap_download(&id, Body::from_stream(ReaderStream::new(file)))
+        }
         Ok(file) => {
             let compressed = GzipEncoder::new(BufReader::new(file));
             (
@@ -799,6 +804,20 @@ pub fn trace_directories<'a>(directories: impl IntoIterator<Item = &'a Path>) ->
     distinct
 }
 
+fn mcap_download(id: &str, body: Body) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/mcap".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{id}.mcap\""),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 pub async fn download_archived_trace(archive: &recordings::TraceArchive, id: &str) -> Response {
     let result = match archive.download(id).await {
         Ok(result) => result,
@@ -808,6 +827,12 @@ pub async fn download_archived_trace(archive: &recordings::TraceArchive, id: &st
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
+    if result.meta.location.extension() == Some("mcap") {
+        return mcap_download(
+            id,
+            Body::from_stream(recordings::archive_read_stream(result)),
+        );
+    }
     let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
         recordings::archive_read_stream(result),
     ));

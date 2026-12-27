@@ -390,7 +390,7 @@ pub enum TracesCommand {
     ///
     /// Example: rua debug traces list
     List,
-    /// Download traces into a directory exactly as served, still gzip-compressed (`gunzip` them);
+    /// Download traces into a directory as MCAP or legacy gzipped JSONL,
     /// every trace unless IDs from `traces list` are given. Prints the paths written.
     ///
     /// Example: rua debug traces pull --output traces

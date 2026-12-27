@@ -753,5 +753,5 @@ class RuaClient:
         )
 
     async def download_trace(self, trace_id: str) -> bytes:
-        """Download gzip bytes by ID from the server trace listing."""
+        """Download MCAP or gzipped JSONL bytes by ID from the server trace listing."""
         return await self._native.download_trace(trace_id)

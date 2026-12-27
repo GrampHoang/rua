@@ -18,11 +18,14 @@ pub(crate) async fn receive(
     directories: &BTreeMap<String, PathBuf>,
     archive: Option<&recordings::TraceArchive>,
 ) -> Result<TraceUploadReceipt, Status> {
-    let Some(Message::Header(header)) = stream.message().await?.and_then(|frame| frame.message)
-    else {
-        return Err(Status::invalid_argument(
-            "Expected controller trace metadata",
-        ));
+    let (header, declared) = match stream.message().await?.and_then(|frame| frame.message) {
+        Some(Message::Header(header)) => (header, recordings::TraceFormat::LegacyJsonLines),
+        Some(Message::McapHeader(header)) => (header, recordings::TraceFormat::Mcap),
+        Some(Message::Chunk(_)) | None => {
+            return Err(Status::invalid_argument(
+                "Expected controller trace metadata",
+            ));
+        }
     };
     let directory = directories.get(&header.control_group).ok_or_else(|| {
         Status::permission_denied("Control group is not assigned to this trace receiver")
@@ -40,7 +43,6 @@ pub(crate) async fn receive(
     let mut output = tokio::fs::File::from_std(staged.reopen().map_err(storage_error)?);
     let mut digest = Sha256::new();
     let mut remaining = header.size_bytes;
-    let mut last_byte = None;
     while let Some(frame) = stream.message().await? {
         let Some(Message::Chunk(chunk)) = frame.message else {
             return Err(Status::invalid_argument(
@@ -53,15 +55,22 @@ pub(crate) async fn receive(
             ));
         }
         remaining -= chunk.len() as u64;
-        last_byte = chunk.last().copied();
         digest.update(&chunk);
         output.write_all(&chunk).await.map_err(storage_error)?;
     }
-    if remaining != 0 || last_byte != Some(b'\n') {
+    if remaining != 0 {
         return Err(Status::invalid_argument("Controller trace is incomplete"));
     }
     output.sync_all().await.map_err(storage_error)?;
     drop(output);
+    let format = recordings::TraceFormat::inspect(staged.path())
+        .await
+        .map_err(|_| Status::invalid_argument("Incomplete controller trace"))?;
+    if format != declared {
+        return Err(Status::invalid_argument(
+            "Unexpected controller trace encoding",
+        ));
+    }
     let sha256 = hex::encode(digest.finalize());
     if let Some(archive) = archive {
         archive
@@ -71,7 +80,7 @@ pub(crate) async fn receive(
         return Ok(TraceUploadReceipt { sha256 });
     }
     let directory = directory.clone();
-    let name = format!("controller-{sha256}-trace.jsonl");
+    let name = format!("controller-{sha256}-trace.{}", format.extension());
     tokio::task::spawn_blocking(move || publish_local(&directory, &name, staged))
         .await
         .map_err(storage_error)?

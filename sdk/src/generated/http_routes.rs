@@ -469,7 +469,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Download a trace by its listed ID as gzip-compressed bytes.
+    /// Download a trace by its listed ID as MCAP or legacy gzip-compressed JSONL.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].

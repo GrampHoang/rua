@@ -228,9 +228,9 @@ fn routes() -> Vec<Route> {
             "get_trace_file",
             HttpMethod::Get,
             "/traces/{id}",
-            "Download a trace by its listed ID as gzip-compressed bytes.",
+            "Download a trace by its listed ID as MCAP or legacy gzip-compressed JSONL.",
             None,
-            Reply::File(&["application/gzip"]),
+            Reply::File(&["application/mcap", "application/gzip"]),
             true,
         ),
         route(
@@ -728,9 +728,9 @@ fn routes() -> Vec<Route> {
             "download_archived_trace",
             HttpMethod::Get,
             "/v1/trace-archives/{controller}/{trace}",
-            "Download a retained motor trace as gzip-compressed bytes.",
+            "Download a retained motor trace as MCAP or legacy gzip-compressed JSONL.",
             None,
-            Reply::File(&["application/gzip"]),
+            Reply::File(&["application/mcap", "application/gzip"]),
             false,
         ),
         route(

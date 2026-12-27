@@ -20,6 +20,7 @@ host = [
 
 [dependencies]
 tracing.workspace = true
+mcap = { version = "=0.26.0", default-features = false }
 hebbian-so101-policy = { git = "https://github.com/Hebbian-Robotics/so101", rev = "e960c0bfa8aaf79e379afa0d7ce43bb849713db5", optional = true }
 hebbian-robot-geometry = { path = "../robot-geometry" }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }

@@ -160,7 +160,10 @@ async fn large_trace_archives_accept_new_segments_and_preserve_retries()
     std::fs::write(&segment, b"{\"cycle\":1}\n")?;
     archive.upload("arm", &incoming, &segment).await?;
     archive.upload("arm", &incoming, &segment).await?;
-    archive.upload("arm", &existing, &segment).await?;
+    assert!(matches!(
+        archive.upload("arm", &existing, &segment).await,
+        Err(recordings::Error::IncompleteArchive)
+    ));
     archive.upload("other-arm", &incoming, &segment).await?;
     assert_eq!(archive.files().await?.len(), 3);
     Ok(())

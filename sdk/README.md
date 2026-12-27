@@ -112,7 +112,7 @@ submission with the same ID after losing its response.
   commands through a connection that another process keeps open.
 - `camera_names`, `camera_jpeg`,
   `recording_status`, `camera_invite`, `list_traces` and
-  `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
+  `download_trace` (MCAP or gzipped JSONL bytes selected by the listed trace ID) are thin HTTP helpers.
 
 Run `cargo test --locked -p hebbian-rua` for SDK unit and event-stream tests.
 After [source setup](../docs/install-from-source.md#prepare-the-checkout), run

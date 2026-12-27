@@ -1,7 +1,8 @@
 // CONSTRAINT: The motor loop drops records when the writer queue is full so disk I/O cannot stall it.
 
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -71,11 +72,18 @@ pub struct TraceSummary {
 struct TraceSegment {
     pending_path: PathBuf,
     completed_path: PathBuf,
-    output: BufWriter<File>,
+    output: mcap::Writer<BufWriter<File>>,
+    channel: u16,
+    sequence: u32,
+    payload: Vec<u8>,
 }
 
 impl TraceSegment {
-    fn open(directory: &Path) -> anyhow::Result<Self> {
+    fn open(
+        directory: &Path,
+        topic: &str,
+        metadata: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Self> {
         let mut nanoseconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("The system clock is before 1970")?
@@ -83,17 +91,25 @@ impl TraceSegment {
         // CONSTRAINT: The clock ticks in microseconds on some platforms, so controllers starting in the same
         // tick would otherwise collide on the name; take the next free one.
         loop {
-            let name = format!("controller-{nanoseconds}-trace.jsonl");
+            let name = format!("controller-{nanoseconds}-trace.mcap");
             let completed_path = directory.join(&name);
             let pending_path = directory.join(format!(".{name}.partial"));
             match File::create_new(&pending_path) {
                 Ok(file) => {
                     // INVARIANT: Check the finished name after reserving the pending name.
                     if !completed_path.try_exists()? {
+                        let mut output = mcap::WriteOptions::new()
+                            .compression(None)
+                            .create(BufWriter::new(file))?;
+                        let channel = output.add_channel(0, topic, "json", metadata)?;
+                        output.flush()?;
                         return Ok(Self {
                             pending_path,
                             completed_path,
-                            output: BufWriter::new(file),
+                            output,
+                            channel,
+                            sequence: 0,
+                            payload: Vec::new(),
                         });
                     }
                     drop(file);
@@ -112,10 +128,35 @@ impl TraceSegment {
         }
     }
 
+    fn append(&mut self, record: &TraceRecord) -> anyhow::Result<()> {
+        self.payload.clear();
+        serde_json::to_writer(&mut self.payload, record)?;
+        let timestamp = record.captured_unix_nano.0;
+        self.output.write_to_known_channel(
+            &mcap::records::MessageHeader {
+                channel_id: self.channel,
+                sequence: self.sequence,
+                log_time: timestamp,
+                publish_time: timestamp,
+            },
+            &self.payload,
+        )?;
+        self.sequence = self.sequence.wrapping_add(1);
+        Ok(())
+    }
+
     fn publish(mut self) -> (PathBuf, Option<String>) {
-        let result = self.output.flush();
-        drop(self.output);
-        match result.and_then(|()| std::fs::rename(&self.pending_path, &self.completed_path)) {
+        let result = self.output.finish().map_err(std::io::Error::other);
+        let output = self.output.into_inner();
+        match result
+            .and_then(|_| {
+                output
+                    .into_inner()
+                    .map_err(std::io::Error::from)?
+                    .sync_all()
+            })
+            .and_then(|()| std::fs::rename(&self.pending_path, &self.completed_path))
+        {
             Ok(()) => (self.completed_path, None),
             Err(error) => (self.pending_path, Some(error.to_string())),
         }
@@ -134,15 +175,50 @@ pub(crate) struct TraceWriter {
 
 impl TraceWriter {
     // INVARIANT: Do not start a run if its trace file cannot be created.
-    pub fn open(directory: &Path) -> anyhow::Result<Self> {
-        Self::open_with_segment_size(directory, RECORDS_PER_SEGMENT)
+    pub fn open(
+        directory: &Path,
+        group: &str,
+        config: &crate::config::ControllerConfig,
+    ) -> anyhow::Result<Self> {
+        let mut metadata = BTreeMap::from([
+            (
+                "joint_names".into(),
+                serde_json::to_string(config.server_joint_names())?,
+            ),
+            ("control_group".into(), group.to_owned()),
+            ("schema".into(), "rua.motor_cycle.v1".into()),
+        ]);
+        if let Some(unit) = config.effort_unit() {
+            metadata.insert(
+                "effort_unit".into(),
+                serde_json::from_value(serde_json::to_value(unit)?)?,
+            );
+        }
+        Self::open_with_segment_size(
+            directory,
+            RECORDS_PER_SEGMENT,
+            format!("/{group}/motor_cycles"),
+            metadata,
+        )
     }
 
-    fn open_with_segment_size(directory: &Path, records_per_segment: u64) -> anyhow::Result<Self> {
+    fn open_with_segment_size(
+        directory: &Path,
+        records_per_segment: u64,
+        topic: String,
+        mut metadata: BTreeMap<String, String>,
+    ) -> anyhow::Result<Self> {
         std::fs::create_dir_all(directory).with_context(|| {
             format!("Cannot create the trace directory {}", directory.display())
         })?;
-        let first_segment = TraceSegment::open(directory)?;
+        metadata.insert(
+            "trace_started_unix_nano".into(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)?
+                .as_nanos()
+                .to_string(),
+        );
+        let first_segment = TraceSegment::open(directory, &topic, &metadata)?;
         let directory = directory.to_owned();
         let (sender, queue) = sync_channel::<TraceRecord>(QUEUE_LENGTH);
         let (recycle, recycled) = sync_channel::<TraceRecord>(QUEUE_LENGTH);
@@ -153,14 +229,12 @@ impl TraceWriter {
             for record in queue {
                 let mut current = match segment.take() {
                     Some(segment) => segment,
-                    None => match TraceSegment::open(&directory) {
+                    None => match TraceSegment::open(&directory, &topic, &metadata) {
                         Ok(next) => next,
                         Err(error) => return (segments, written, Some(error.to_string())),
                     },
                 };
-                let result = serde_json::to_writer(&mut current.output, &record)
-                    .map_err(std::io::Error::from)
-                    .and_then(|()| current.output.write_all(b"\n"));
+                let result = current.append(&record);
                 if let Err(error) = result {
                     segments.push(current.pending_path);
                     return (segments, written, Some(error.to_string()));
@@ -236,6 +310,32 @@ impl TraceWriter {
 mod tests {
     use super::*;
 
+    fn start_writer(directory: &Path) -> anyhow::Result<TraceWriter> {
+        TraceWriter::open_with_segment_size(
+            directory,
+            RECORDS_PER_SEGMENT,
+            "/arm/motor_cycles".into(),
+            BTreeMap::new(),
+        )
+    }
+
+    fn cycles(path: &Path) -> Vec<serde_json::Value> {
+        let bytes = std::fs::read(path).unwrap();
+        let summary = mcap::Summary::read(&bytes).unwrap().unwrap();
+        let samples: Vec<_> = mcap::MessageStream::new(&bytes)
+            .unwrap()
+            .map(|message| {
+                let message = message.unwrap();
+                assert_eq!(message.channel.topic, "/arm/motor_cycles");
+                let cycle: serde_json::Value = serde_json::from_slice(&message.data).unwrap();
+                assert_eq!(message.log_time.to_string(), cycle["capturedUnixNano"]);
+                cycle
+            })
+            .collect();
+        assert_eq!(summary.stats.unwrap().message_count, samples.len() as u64);
+        samples
+    }
+
     fn record(cycle: u64) -> TraceRecord {
         TraceRecord {
             cycle,
@@ -269,7 +369,7 @@ mod tests {
             std::env::temp_dir().join(format!("trace-collision-test-{}", std::process::id()));
         let mut paths = std::collections::BTreeSet::new();
         let writers: Vec<_> = (0..200)
-            .map(|_| TraceWriter::open(&directory).unwrap())
+            .map(|_| start_writer(&directory).unwrap())
             .collect();
         for writer in writers {
             assert!(paths.insert(writer.finish().path));
@@ -281,7 +381,13 @@ mod tests {
     #[test]
     fn a_running_writer_publishes_full_segments_and_flushes_the_final_segment() {
         let directory = tempfile::tempdir().unwrap();
-        let writer = TraceWriter::open_with_segment_size(directory.path(), 2).unwrap();
+        let writer = TraceWriter::open_with_segment_size(
+            directory.path(),
+            2,
+            "/arm/motor_cycles".into(),
+            BTreeMap::new(),
+        )
+        .unwrap();
         for cycle in 0..3 {
             writer.record(record(cycle));
             writer
@@ -292,16 +398,10 @@ mod tests {
         let completed: Vec<_> = std::fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().unwrap() == "jsonl")
+            .filter(|path| path.extension().unwrap() == "mcap")
             .collect();
         assert_eq!(completed.len(), 1);
-        assert_eq!(
-            std::fs::read_to_string(&completed[0])
-                .unwrap()
-                .lines()
-                .count(),
-            2
-        );
+        assert_eq!(cycles(&completed[0]).len(), 2);
 
         let summary = writer.finish();
         assert!(summary.error.is_none());
@@ -310,19 +410,13 @@ mod tests {
             summary.segments,
             [completed[0].clone(), summary.path.clone()]
         );
-        assert_eq!(
-            std::fs::read_to_string(summary.path)
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
+        assert_eq!(cycles(&summary.path).len(), 1);
     }
 
     #[test]
-    fn every_cycle_becomes_one_line_with_camel_case_field_names() {
+    fn each_cycle_preserves_telemetry_in_one_timestamped_mcap_message() {
         let directory = std::env::temp_dir().join(format!("trace-test-{}", std::process::id()));
-        let writer = TraceWriter::open(&directory).unwrap();
+        let writer = start_writer(&directory).unwrap();
         let pending = std::fs::read_dir(&directory)
             .unwrap()
             .next()
@@ -335,12 +429,12 @@ mod tests {
         let summary = writer.finish();
         assert_eq!((summary.written, summary.dropped), (60, 0));
         assert!(summary.error.is_none());
-        assert_eq!(summary.path.extension().unwrap(), "jsonl");
+        assert_eq!(summary.path.extension().unwrap(), "mcap");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
-        let text = std::fs::read_to_string(&summary.path).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 60);
-        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        let samples = cycles(&summary.path);
+        assert_eq!(samples.len(), 60);
+        assert_eq!(samples[59]["cycle"], 59);
+        let first = &samples[0];
         for field in [
             "cycle",
             "seconds",
@@ -408,7 +502,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let directory = tempfile::tempdir().unwrap();
-        let writer = TraceWriter::open(directory.path()).unwrap();
+        let writer = start_writer(directory.path()).unwrap();
         let mut submitted = record(42);
         let sentinel_capacity = 17;
         submitted.command = Vec::with_capacity(sentinel_capacity);
@@ -435,7 +529,7 @@ mod tests {
     fn a_trace_writer_refuses_a_file_as_its_output_directory() {
         let file = std::env::temp_dir().join(format!("trace-blocker-{}", std::process::id()));
         std::fs::write(&file, "not a directory").unwrap();
-        assert!(TraceWriter::open(&file.join("inside")).is_err());
+        assert!(start_writer(&file.join("inside")).is_err());
         std::fs::remove_file(file).unwrap();
     }
 }

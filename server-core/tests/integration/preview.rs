@@ -346,10 +346,10 @@ fn a_live_policy_reach_uses_direct_bounded_actions_and_completes_in_simulation()
     );
     assert!(report.trip.is_none(), "{:?}", report.trip);
     let trace = report.trace.unwrap();
-    let text = std::fs::read_to_string(trace.path).unwrap();
+    let bytes = std::fs::read(trace.path).unwrap();
     let mut active_steps = 0;
-    for line in text.lines() {
-        let row: Value = serde_json::from_str(line).unwrap();
+    for message in mcap::MessageStream::new(&bytes).unwrap() {
+        let row: Value = serde_json::from_slice(&message.unwrap().data).unwrap();
         let joints = row["command"]
             .as_array()
             .unwrap()

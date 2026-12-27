@@ -141,7 +141,7 @@ export function createRuaHttpClient(
       runServerEffect(api.cameraInvite({ label })),
     /** The server's trace files, newest first. */
     listTraces: (): Promise<TraceFile[]> => runServerEffect(api.listTraces()),
-    /** A trace file's bytes exactly as served: gzip-compressed. */
+    /** A trace file's bytes as MCAP or gzipped JSONL. */
     downloadTrace(traceId: string): Promise<Uint8Array> {
       return runServerEffect(
         api.getTraceFile(traceId).pipe(Effect.map(({ bytes }) => bytes)),

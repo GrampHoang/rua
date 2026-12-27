@@ -165,7 +165,7 @@ impl RuaClient {
         status.cameras.get(name)?.snapshot_problem()
     }
 
-    /// A trace file's bytes exactly as served: gzip-compressed.
+    /// A trace file's bytes as MCAP or gzipped JSONL.
     ///
     /// # Errors
     /// [`Error::Http`] with 404 for an unknown name.

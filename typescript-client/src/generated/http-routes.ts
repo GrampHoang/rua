@@ -356,7 +356,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => z.array(schemas.traceFileSchema).parse(payload),
       );
     },
-    /** Download a trace by its listed ID as gzip-compressed bytes. */
+    /** Download a trace by its listed ID as MCAP or legacy gzip-compressed JSONL. */
     getTraceFile(id: string) {
       return serverBinaryEffect(
         () => serverRouteUrl(serverUrl, `/traces/${encodeURIComponent(id)}`),

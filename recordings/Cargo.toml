@@ -12,6 +12,9 @@ name = "hebbian-rua-recordings"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = "0.1.92"
+sha2 = "0.11.3"
+hex = "0.4.3"
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
 axum = "0.8.9"
 clap = { version = "4.6.9", features = ["derive"] }
@@ -26,7 +29,7 @@ tower-http = { version = "0.7", features = ["fs", "set-header"] }
 
 [dev-dependencies]
 mcap = { version = "=0.26.0", default-features = false }
-object_store = { version = "0.14.3", default-features = false, features = ["fs", "azure"] }
+object_store = { version = "0.14.3", default-features = false, features = ["fs", "azure", "aws"] }
 tempfile = "3"
 http-body-util = "0.1"
 

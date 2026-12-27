@@ -355,9 +355,14 @@ def merge_history(sources: Sequence[Path], destination: Path) -> None:
 def query_history(directory: Path, statement: str, output: TextIO) -> None:
     with closing(_read_history(directory)) as history:
         history.execute("PRAGMA query_only = ON")
-        history.row_factory = sqlite3.Row
-        for row in history.execute(statement):
-            print(json.dumps(dict(row)), file=output)
+        cursor = history.execute(statement)
+        columns = [description[0] for description in cursor.description or ()]
+        if len(set(columns)) != len(columns):
+            raise HistoryArchiveError(
+                "Query returned duplicate column names; use distinct SQL aliases"
+            )
+        for row in cursor:
+            print(json.dumps(dict(zip(columns, row, strict=True))), file=output)
 
 
 def history_command(arguments: list[str], output: TextIO) -> None:

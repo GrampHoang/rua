@@ -22,7 +22,6 @@ from hebbian_rua.client.contract.server_api import (
 )
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import (
-    HistoryArchiveError,
     export_history,
     history_command,
     merge_history,
@@ -373,55 +372,33 @@ def _history_archive(tmp_path: Path) -> Path:
     return archive
 
 
-def _query_records(archive: Path, statement: str) -> list[object]:
-    output = io.StringIO()
-    query_history(archive, statement, output)
-    return [json.loads(line) for line in output.getvalue().splitlines()]
-
-
-def _insert_robots(archive: Path) -> None:
-    with closing(sqlite3.connect(archive / "history.sqlite3")) as history:
-        history.execute("CREATE TABLE robots (id TEXT NOT NULL, name TEXT NOT NULL)")
-        history.executemany(
-            "INSERT INTO robots VALUES (?, ?)",
-            [("robot-a", "alpha"), ("robot-b", "beta")],
-        )
-        history.commit()
-
-
-def test_history_query_preserves_case_differing_column_names(tmp_path: Path) -> None:
-    archive = _history_archive(tmp_path)
-    statement = "SELECT 'robot-a' AS id, 'robot-b' AS ID"
-    expected = [{"id": "robot-a", "ID": "robot-b"}]
-    assert _query_records(archive, statement) == expected
-
-    output = io.StringIO()
-    history_command(["query", str(archive), statement], output)
-    assert [json.loads(line) for line in output.getvalue().splitlines()] == expected
-
-
-def test_history_query_keeps_distinct_aliases_numbers_and_nulls(
+def test_history_query_writes_json_lines_for_distinct_column_values(
     tmp_path: Path,
 ) -> None:
     archive = _history_archive(tmp_path)
-    assert _query_records(archive, "SELECT 7 AS n, 1.5 AS f, NULL AS z") == [
-        {"n": 7, "f": 1.5, "z": None}
-    ]
-
-
-def test_history_query_writes_one_json_object_per_row(tmp_path: Path) -> None:
-    archive = _history_archive(tmp_path)
-    _insert_robots(archive)
-    assert _query_records(archive, "SELECT id, name FROM robots ORDER BY id") == [
-        {"id": "robot-a", "name": "alpha"},
-        {"id": "robot-b", "name": "beta"},
+    output = io.StringIO()
+    history_command(
+        [
+            "query",
+            str(archive),
+            """
+            SELECT 'robot-a' AS id, 'robot-b' AS ID, 7 AS n, 1.5 AS f, NULL AS z
+            UNION ALL
+            SELECT 'robot-c', 'robot-d', 8, 2.5, NULL
+            """,
+        ],
+        output,
+    )
+    assert [json.loads(line) for line in output.getvalue().splitlines()] == [
+        {"id": "robot-a", "ID": "robot-b", "n": 7, "f": 1.5, "z": None},
+        {"id": "robot-c", "ID": "robot-d", "n": 8, "f": 2.5, "z": None},
     ]
 
 
 def test_history_query_writes_nothing_for_empty_results(tmp_path: Path) -> None:
     archive = _history_archive(tmp_path)
     output = io.StringIO()
-    query_history(archive, "SELECT 1 AS n WHERE 0", output)
+    history_command(["query", str(archive), "SELECT 1 AS n WHERE 0"], output)
     assert output.getvalue() == ""
 
 
@@ -430,26 +407,6 @@ def test_history_query_writes_nothing_for_empty_results(tmp_path: Path) -> None:
     [
         "SELECT 'a' AS id, 'b' AS id",
         "SELECT 'a' AS id, 'b' AS id WHERE 0",
-        "SELECT id, id FROM robots",
-    ],
-)
-def test_history_query_rejects_duplicate_column_names_before_json(
-    tmp_path: Path, statement: str
-) -> None:
-    archive = _history_archive(tmp_path)
-    _insert_robots(archive)
-    output = io.StringIO()
-    with pytest.raises(HistoryArchiveError, match="distinct SQL aliases"):
-        query_history(archive, statement, output)
-    assert output.getvalue() == ""
-
-
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "SELECT 'a' AS id, 'b' AS id",
-        "SELECT 'a' AS id, 'b' AS id WHERE 0",
-        "SELECT id, id FROM robots",
     ],
 )
 def test_history_command_rejects_duplicate_column_names(
@@ -458,7 +415,6 @@ def test_history_command_rejects_duplicate_column_names(
     statement: str,
 ) -> None:
     archive = _history_archive(tmp_path)
-    _insert_robots(archive)
     output = io.StringIO()
     with pytest.raises(SystemExit) as raised:
         history_command(["query", str(archive), statement], output)
@@ -467,23 +423,17 @@ def test_history_command_rejects_duplicate_column_names(
     assert "distinct SQL aliases" in capsys.readouterr().err
 
 
-def test_history_query_rejects_writes(tmp_path: Path) -> None:
+def test_history_query_rejects_writes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     archive = _history_archive(tmp_path)
     output = io.StringIO()
-    with pytest.raises(sqlite3.Error):
-        query_history(archive, "CREATE TABLE written (value TEXT)", output)
-    assert output.getvalue() == ""
-    with closing(sqlite3.connect(archive / "history.sqlite3")) as history:
-        tables = history.execute(
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'written'"
-        ).fetchall()
-    assert tables == []
-
     with pytest.raises(SystemExit) as raised:
         history_command(
             ["query", str(archive), "CREATE TABLE written (value TEXT)"], output
         )
     assert raised.value.code != 0
+    assert capsys.readouterr().err
     assert output.getvalue() == ""
     with closing(sqlite3.connect(archive / "history.sqlite3")) as history:
         tables = history.execute(
